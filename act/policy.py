@@ -15,8 +15,9 @@ class ACTPolicy(nn.Module):
         self.kl_weight = args_override['kl_weight']
         print(f'KL Weight {self.kl_weight}')
 
-    def __call__(self, qpos, image, actions=None, is_pad=None):
-        env_state = None
+    def __call__(self, qpos, image, actions=None, is_pad=None, lang_emb=None):
+        # env_state로 lang_emb 전달
+        env_state = lang_emb  # (B, D) or None
         normalize = transforms.Normalize(mean=[0.485, 0.456, 0.406],
                                          std=[0.229, 0.224, 0.225])
         image = normalize(image)
@@ -26,6 +27,7 @@ class ACTPolicy(nn.Module):
 
             a_hat, is_pad_hat, (mu, logvar) = self.model(qpos, image, env_state, actions, is_pad)
             total_kld, dim_wise_kld, mean_kld = kl_divergence(mu, logvar)
+
             loss_dict = dict()
             # print(a_hat.shape, actions.shape)
             all_l1 = F.l1_loss(actions, a_hat, reduction='none')
@@ -37,7 +39,7 @@ class ACTPolicy(nn.Module):
         else: # inference time
             a_hat, _, (_, _) = self.model(qpos, image, env_state) # no action, sample from prior
             return a_hat
-
+        
     def configure_optimizers(self):
         return self.optimizer
 
@@ -49,8 +51,8 @@ class CNNMLPPolicy(nn.Module):
         self.model = model # decoder
         self.optimizer = optimizer
 
-    def __call__(self, qpos, image, actions=None, is_pad=None):
-        env_state = None # TODO
+    def __call__(self, qpos, image, actions=None, is_pad=None, lang_emb=None):
+        env_state = lang_emb # TODO
         normalize = transforms.Normalize(mean=[0.485, 0.456, 0.406],
                                          std=[0.229, 0.224, 0.225])
         image = normalize(image)

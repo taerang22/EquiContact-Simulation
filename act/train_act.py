@@ -7,6 +7,7 @@ import matplotlib.pyplot as plt
 from copy import deepcopy
 from tqdm import tqdm
 from einops import rearrange
+from language import CLIPTextEncoder
 
 import yaml
 
@@ -38,6 +39,12 @@ def main(args):
     # Get config
     with open(args['config_file'], 'r') as f:
         config = yaml.safe_load(f)
+
+    # language configuration
+    lang_cfg = {
+    "backbone": config.get("train_config", {}).get("backbone", "clip_rn50"),
+    "prompts": config.get("prompts", None),
+    }   
 
     task_config = config['task_parameters']
 
@@ -73,6 +80,8 @@ def main(args):
                          'camera_names': camera_names,
                          'state_dim': state_dim,
                          'action_dim': action_dim,
+                         'env_state_dim': 1024,
+                         'use_language': True,   # optional flag
                          }
     elif policy_class == 'CNNMLP':
         policy_config = {'lr': args['lr'], 'lr_backbone': lr_backbone, 'backbone' : backbone, 'num_queries': 1,
@@ -93,7 +102,8 @@ def main(args):
         'seed': args['seed'],
         'temporal_agg': args['temporal_agg'],
         'camera_names': camera_names,
-        'real_robot': not is_sim
+        'real_robot': not is_sim,
+        'lang_cfg': lang_cfg,
     }
 
     train_dataloader, val_dataloader, stats, _ = load_data(dataset_dir, num_episodes, camera_names, batch_size_train, batch_size_val)
@@ -106,7 +116,16 @@ def main(args):
     with open(stats_path, 'wb') as f:
         pickle.dump(stats, f)
 
-    best_ckpt_info = train_bc(train_dataloader, val_dataloader, config)
+    # ---- language table (TEMP) ----
+    use_language = args.get("use_language", False)
+    env_state_dim = args.get("env_state_dim", None)
+
+    lang_table = None
+    if use_language:
+        assert env_state_dim is not None, "env_state_dim must be set when use_language=True"
+        # 일단은 랜덤 임베딩으로 테스트 (나중에 CLIP으로 교체)
+        lang_table = torch.randn(1, env_state_dim).cuda()
+    best_ckpt_info = train_bc(train_dataloader, val_dataloader, config, lang_table)
     best_epoch, min_val_loss, best_state_dict = best_ckpt_info
 
     # save best checkpoint
@@ -144,19 +163,62 @@ def get_image(ts, camera_names):
     curr_image = torch.from_numpy(curr_image / 255.0).float().cuda().unsqueeze(0)
     return curr_image
 
+def get_device():
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
 
-def forward_pass(data, policy):
-    image_data, state_data, action_data, is_pad = data
-    image_data, state_data, action_data, is_pad = image_data.cuda(), state_data.cuda(), action_data.cuda(), is_pad.cuda()
-    return policy(state_data, image_data, action_data, is_pad) # TODO remove None
+
+def forward_pass(data, policy, lang_table=None):
+    if len(data) == 5:
+        image_data, state_data, action_data, is_pad, lang_id = data
+    else:
+        image_data, state_data, action_data, is_pad = data
+        lang_id = None
+
+    image_data = image_data.cuda()
+    state_data = state_data.cuda()
+    action_data = action_data.cuda()
+    is_pad = is_pad.cuda()
+
+    if (lang_table is not None) and (lang_id is not None):
+        if not torch.is_tensor(lang_id):
+            lang_id = torch.tensor(lang_id)
+        lang_id = lang_id.long().cuda()
+        lang_emb = lang_table[lang_id]  # (B, D)
+    elif lang_table is not None:
+        lang_emb = lang_table[0].unsqueeze(0).repeat(state_data.shape[0], 1)
+    else:
+        lang_emb = None
+
+    if lang_emb is not None:
+        print("lang_emb", lang_emb.shape, lang_emb.mean().item(), lang_emb.std().item())
+
+    return policy(state_data, image_data, action_data, is_pad, lang_emb=lang_emb)
 
 
-def train_bc(train_dataloader, val_dataloader, config):
+
+
+def train_bc(train_dataloader, val_dataloader, config, lang_table = None):
+    lang_table = None
+    lang_cfg = config.get("lang_cfg", None)
+    if lang_cfg is not None and lang_cfg.get("prompts", None):
+        # backbone 이름이 clip_rn50이면 RN50로 매핑
+        backbone = lang_cfg.get("backbone", "clip_rn50")
+        model_name = "RN50" if backbone in ["clip_rn50", "RN50"] else "RN50"
+
+        encoder = CLIPTextEncoder(device="cuda", model_name=model_name, freeze=True).cuda()
+        with torch.no_grad():
+            lang_table = encoder(lang_cfg["prompts"]).cuda()  # (P, D)
+        print(f"[Train] prompts={lang_table.shape[0]}, lang_dim={lang_table.shape[1]}")
     num_epochs = config['num_epochs']
     ckpt_dir = config['ckpt_dir']
     seed = config['seed']
     policy_class = config['policy_class']
     policy_config = config['policy_config']
+    lang_cfg = config.get('lang_cfg', None)
 
     set_seed(seed)
 
@@ -176,7 +238,7 @@ def train_bc(train_dataloader, val_dataloader, config):
             policy.eval()
             epoch_dicts = []
             for batch_idx, data in enumerate(val_dataloader):
-                forward_dict = forward_pass(data, policy)
+                forward_dict = forward_pass(data, policy, lang_table)
                 epoch_dicts.append(forward_dict)
             epoch_summary = compute_dict_mean(epoch_dicts)
             validation_history.append(epoch_summary)
@@ -195,7 +257,7 @@ def train_bc(train_dataloader, val_dataloader, config):
         policy.train()
         optimizer.zero_grad()
         for batch_idx, data in enumerate(train_dataloader):
-            forward_dict = forward_pass(data, policy)
+            forward_dict = forward_pass(data, policy, lang_table)
             # backward
             loss = forward_dict['loss']
             loss.backward()

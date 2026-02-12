@@ -66,7 +66,14 @@ class DETRVAE(nn.Module):
         else:
             # input_dim = 14 + 7 # robot_state + env_state
             self.input_proj_robot_state = nn.Linear(14, hidden_dim)
-            self.input_proj_env_state = nn.Linear(7, hidden_dim)
+
+            # change to args 
+            # self.input_proj_env_state = nn.Linear(7, hidden_dim)
+            env_state_dim = getattr(args, "env_state_dim", 0)  # or args.env_state_dim
+            if env_state_dim > 0:
+                self.input_proj_env_state = nn.Linear(env_state_dim, hidden_dim)
+            else:
+                self.input_proj_env_state = None
             self.pos = torch.nn.Embedding(2, hidden_dim)
             self.backbones = None
 
@@ -189,6 +196,13 @@ class CNNMLP(nn.Module):
         env_state: None
         actions: batch, seq, action_dim
         """
+
+        # IF Not NONE
+        if env_state is not None:
+            env_state = self.input_proj_env_state(env_state)
+            transformer_input = torch.cat([qpos, env_state], axis=1)
+        else:
+            transformer_input = qpos
         is_training = actions is not None # train or val
         bs, _ = qpos.shape
         # Image observation features and position embeddings

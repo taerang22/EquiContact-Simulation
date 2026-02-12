@@ -47,7 +47,7 @@ def get_args_parser():
     parser.add_argument('--num_queries', default=400, type=int, # will be overridden
                         help="Number of query slots")
     parser.add_argument('--pre_norm', action='store_true')
-    parser.add_argument('--config_file', type=str, default="config/train/ACT_stack.yaml")
+    parser.add_argument('--config_file', type=str, default="config/train/ACT_stack_01.yaml")
     parser.add_argument('--gpu', type=int, default=1, help='which cuda device to use')
 
 

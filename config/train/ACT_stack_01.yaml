@@ -41,3 +41,12 @@ eval_parameters:
   action_dim : 7
   noisy_reference : True
   noisy_reference_type : "fixed"
+
+  language:
+  backbone: "clip_rn50"
+  freeze: true
+  prompt_mode: "fixed"   # fixed | random
+  prompts:
+    - "A small cube being picked up and lifted above a larger cube."
+    - "A robot gripper reaching for a small block on a table."
+    - "Pick up the small block and move it upward."
